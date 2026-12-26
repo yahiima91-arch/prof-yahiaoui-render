@@ -1,0 +1,721 @@
+<!doctype html>
+<html lang="ar"><head><meta charset="utf-8">
+<title>BaridiMob 2 v4 — Two Phones (Claude+Gemini fixes)</title>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}</script>
+</head><body>
+<script type="module">
+import * as T from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { ExplainerStage } from '/core/runtime/stage.js';
+
+// v3 — applies Claude critique (26 Dec 2026), see
+// ~/workspace/baridimob2-v2-prep/claude-critique-26-dec-2026.txt
+// Governing idea: TWO phones. Victim large in front, scammer small with a
+// red frame behind; everything on the victim screen reappears on the
+// scammer screen 0.15s later (same draw function evaluated at t-0.15).
+// Hook frame 0 ready, no fade: «راه يشوف تيليفونك!» + dotted OTP on both.
+// No continuous spin: sway ±7deg only. Key/Rim lights + RoomEnvironment,
+// MeshPhysicalMaterial clearcoat frame, hi-dpi CanvasTexture screen with
+// toneMapped:false, NeutralToneMapping. Camera FOV 30, moves then holds.
+// Entrances 8 frames (0.267s), exits 5 frames (0.167s). ONE main text
+// element at a time (title XOR steps XOR caption-led beats; screen UI is
+// diegetic). Captions RTL whole-word karaoke inside safe box
+// x 120..780, y 290..1240 (title y~380, caption centre y~1120).
+// Mid re-hook 18-21s: freeze (sway envelope -> 0), background darkens,
+// title «ما قلتلوش الكود». Ending loops back to the hook composition.
+// Deterministic: pure function of t. No Math.random, no Clock, no Date.
+// No real data: number masked, balance masked, OTP dots only, no logo.
+const DUR=37, FPS=30, IN=8/FPS, OUT=5/FPS, MIRROR=0.15;
+const clamp=x=>Math.min(1,Math.max(0,x));
+const lerp=(a,b,x)=>a+(b-a)*x;
+const seg=(t,a,d)=>clamp((t-a)/d);
+const outExpo=x=>x>=1?1:1-Math.pow(2,-10*x);
+const smooth=x=>{x=clamp(x);return x*x*(3-2*x);};
+const spring=s=>s<=0?0:1-Math.exp(-9*s)*Math.cos(14*s);
+
+// Critique timeline (37s). cap = Darja voice line from the critique;
+// NOTE: narration must be re-recorded to these lines (v2 audio differs).
+const SEGS=[
+ {a:0,   b:2,   scr:'otpHook', cap:'الكود اللي وصلك… هو ثاني يشوفه', col:'#ff5252'},
+ {a:2,   b:5.5, scr:'call',    cap:'تبدا بمكالمة: ألو، معاك البريد', col:'#ffe03d'},
+ {a:5.5, b:9,   scr:'pressure',cap:'يخلعك: حسابك راح يتبلوكا', col:'#ff5252'},
+ {a:9,   b:14,  scr:'install', cap:'ويقولك نزّل هاد التطبيق، باش نعاونك', col:'#ff5252'},
+ {a:14,  b:18,  scr:'share',   cap:'تكليكي… ودخل عندك', col:'#ff5252'},
+ {a:18,  b:21,  scr:'share',   cap:'وأنت ما قلتلو والو…', col:'#ffe03d'},
+ {a:21,  b:25,  scr:'otp',     cap:'بصح هو قراه وحدو', col:'#ff5252'},
+ {a:25,  b:31,  scr:'shield',  cap:'كوبي في الوجه! ما تنزّل والو. ما تشارك شاشتك مع حتى واحد', col:'#2ee6a8'},
+ {a:31,  b:35,  scr:'help',    cap:'طحت فيها؟ قطّع الكونكسيو، نحّي التطبيق، وعيّط ⁨1530⁩', col:'#28dcff'},
+ {a:35,  b:37,  scr:'otpHook', cap:'تابعنا، قبل ما يوصلك…', col:'#ffe03d'},
+];
+function segAt(t){
+  t=clamp(t/DUR)*DUR;
+  for(let i=0;i<SEGS.length;i++) if(t<SEGS[i].b||i===SEGS.length-1)
+    return {i,s:SEGS[i],lt:t-SEGS[i].a};
+}
+
+const st=new ExplainerStage({id:'baridimob2-v4',title:'BaridiMob 2 v4',duration:DUR,fps:FPS,aspect:'9:16',events:[]});
+const F='"Noto Sans Arabic","Segoe UI",Arial,sans-serif';
+const FL='Arial,"Noto Sans Arabic",sans-serif';
+await Promise.all([
+  document.fonts.load('800 80px "Noto Sans Arabic"'),
+  document.fonts.load('700 80px "Noto Sans Arabic"'),
+]).catch(()=>{});
+
+// ---------- renderer / lights / environment ----------
+const renderer=new T.WebGLRenderer({antialias:true});
+renderer.outputColorSpace=T.SRGBColorSpace;
+renderer.toneMapping=T.NeutralToneMapping;
+renderer.toneMappingExposure=1.05;
+const scene=new T.Scene();
+scene.background=new T.Color('#0b0f1a');
+const pmrem=new T.PMREMGenerator(renderer);
+scene.environment=pmrem.fromScene(new RoomEnvironment(),0.04).texture;
+scene.environmentIntensity=0.55;
+const camera=new T.PerspectiveCamera(30,1080/1920,.1,80);
+const key=new T.DirectionalLight(0xfff1e0,2.2); key.position.set(-3,4,5); scene.add(key);
+const rim=new T.DirectionalLight(0x4cc9f0,4); rim.position.set(4,2,-3); scene.add(rim);
+const redLight=new T.PointLight(0xff2a2a,0,14); redLight.position.set(-1.5,2.3,0.6); scene.add(redLight);
+
+// backdrop: vertical gradient + soft radial glow (canvas texture, static)
+function gradientTex(w,h,stops,radial){
+  const c=document.createElement('canvas');c.width=w;c.height=h;
+  const g=c.getContext('2d');
+  const gr=radial?g.createRadialGradient(w/2,h/2,10,w/2,h/2,w/2)
+                 :g.createLinearGradient(0,0,0,h);
+  stops.forEach(([o,col])=>gr.addColorStop(o,col));
+  g.fillStyle=gr;g.fillRect(0,0,w,h);
+  const tx=new T.CanvasTexture(c);tx.colorSpace=T.SRGBColorSpace;return tx;
+}
+const backdrop=new T.Mesh(new T.PlaneGeometry(34,60),
+  new T.MeshBasicMaterial({map:gradientTex(64,512,[[0,'#16203a'],[.55,'#0b0f1a'],[1,'#05070d']]),toneMapped:false}));
+backdrop.position.z=-9; scene.add(backdrop);
+// red danger glow behind scammer phone (additive sprite)
+const glowTex=gradientTex(256,256,[[0,'rgba(255,60,60,.85)'],[.4,'rgba(255,40,40,.32)'],[1,'rgba(255,40,40,0)']],true);
+const glow=new T.Sprite(new T.SpriteMaterial({map:glowTex,blending:T.AdditiveBlending,depthWrite:false,transparent:true,opacity:.35}));
+glow.scale.set(7.5,7.5,1); glow.position.set(-1.52,2.28,-2.2); scene.add(glow);
+// soft fake shadow blobs (no shadow maps)
+const shadowTex=gradientTex(256,256,[[0,'rgba(0,0,0,.55)'],[.6,'rgba(0,0,0,.28)'],[1,'rgba(0,0,0,0)']],true);
+function blob(x,y,z,sx,sy){
+  const m=new T.Mesh(new T.PlaneGeometry(sx,sy),
+    new T.MeshBasicMaterial({map:shadowTex,transparent:true,depthWrite:false}));
+  m.position.set(x,y,z); scene.add(m); return m;
+}
+blob(0.42,-3.05,-0.9,4.4,1.4);
+blob(-1.52,1.05,-2.0,2.2,0.8);
+
+// ---------- phones ----------
+const SW=780, SH=1690; // hi-dpi screen canvas (displayed ~660px wide)
+function buildPhone(frameColor,accent){
+  const group=new T.Group();
+  const pw=2.3, ph=4.95, pd=0.24;
+  const frameMat=new T.MeshPhysicalMaterial({
+    color:frameColor, metalness:1, roughness:0.28,
+    clearcoat:0.5, clearcoatRoughness:0.15, envMapIntensity:1.1});
+  const body=new T.Mesh(new RoundedBoxGeometry(pw,ph,pd,5,0.16),frameMat);
+  group.add(body);
+  // accent edge line (red for scammer) — thin rounded frame behind screen
+  if(accent){
+    const edge=new T.Mesh(new RoundedBoxGeometry(pw+0.07,ph+0.07,pd*0.7,4,0.18),
+      new T.MeshStandardMaterial({color:accent,emissive:accent,emissiveIntensity:0.85,roughness:.35,metalness:.2}));
+    edge.position.z=-0.03; group.add(edge);
+  }
+  const bezel=new T.Mesh(new T.PlaneGeometry(pw-0.1,ph-0.1),
+    new T.MeshBasicMaterial({color:0x04060a}));
+  bezel.position.z=pd/2+0.002; group.add(bezel);
+  const canvas=document.createElement('canvas'); canvas.width=SW; canvas.height=SH;
+  const ctx=canvas.getContext('2d');
+  const tex=new T.CanvasTexture(canvas);
+  tex.colorSpace=T.SRGBColorSpace;
+  tex.anisotropy=renderer.capabilities.getMaxAnisotropy();
+  const screen=new T.Mesh(new T.PlaneGeometry(pw-0.2,ph-0.2),
+    new T.MeshBasicMaterial({map:tex,toneMapped:false}));
+  screen.position.z=pd/2+0.006; group.add(screen);
+  // glass glare: diagonal sheen, slides slowly with t (set in frame fn)
+  const glareTex=gradientTex(256,256,[[0,'rgba(255,255,255,0)'],[.42,'rgba(255,255,255,0)'],[.5,'rgba(255,255,255,.5)'],[.58,'rgba(255,255,255,0)'],[1,'rgba(255,255,255,0)']]);
+  glareTex.wrapS=glareTex.wrapT=T.RepeatWrapping;
+  const glare=new T.Mesh(new T.PlaneGeometry(pw-0.2,ph-0.2),
+    new T.MeshBasicMaterial({map:glareTex,transparent:true,opacity:0.13,depthWrite:false}));
+  glare.position.z=pd/2+0.012; group.add(glare);
+  // side buttons
+  const btnMat=new T.MeshPhysicalMaterial({color:frameColor,metalness:1,roughness:.35,clearcoat:.4});
+  [[0.75,0.5],[0.28,0.34]].forEach(([y,h])=>{
+    const b=new T.Mesh(new RoundedBoxGeometry(0.05,h,0.1,2,0.02),btnMat);
+    b.position.set(pw/2+0.015,y,0); group.add(b);
+  });
+  return {group,canvas,ctx,tex,glareTex};
+}
+const victim=buildPhone(0x8a8f98,null);
+const scammer=buildPhone(0x5a2a2e,0xff2a2a);
+scene.add(victim.group); scene.add(scammer.group);
+
+// data-flow dots victim -> scammer (the mirror made visible)
+const dots=[];
+for(let i=0;i<6;i++){
+  const d=new T.Mesh(new T.SphereGeometry(0.055,12,10),
+    new T.MeshBasicMaterial({color:0xff4040,toneMapped:false,transparent:true}));
+  scene.add(d); dots.push(d);
+}
+// red shockwave ring at the «سماح» tap (and smaller at OTP copy)
+function waveRing(){
+  const m=new T.Mesh(new T.RingGeometry(0.96,1.0,72),
+    new T.MeshBasicMaterial({color:0xff3030,transparent:true,opacity:0,side:T.DoubleSide,toneMapped:false,depthWrite:false}));
+  scene.add(m); return m;
+}
+const wave1=waveRing(), wave2=waveRing(), wave3=waveRing();
+
+// ---------- screen UI (drawn in 720x1480 design coords, scaled) ----------
+function rr(g,x,y,w,h,r){g.beginPath();g.roundRect(x,y,w,h,r);}
+function txt(g,s,x,y,size,col,wt=800,align='center',fam=F){
+  g.fillStyle=col;g.font=`${wt} ${size}px ${fam}`;
+  g.textAlign=align;g.textBaseline='middle';g.fillText(s,x,y);
+}
+function statusBar(g,w,dark=true){
+  const c=dark?'#e8edf7':'#1b2436';
+  g.fillStyle=c;g.font=`700 34px ${FL}`;g.textAlign='left';g.textBaseline='middle';
+  g.fillText('21:47',36,44);
+  for(let i=0;i<4;i++)g.fillRect(w-238+i*17,58-(i+1)*9,11,(i+1)*9);
+  g.strokeStyle=c;g.lineWidth=6;g.lineCap='round';
+  for(let i=0;i<3;i++){g.beginPath();g.arc(w-140,62,12+i*13,Math.PI*1.22,Math.PI*1.78);g.stroke();}
+  g.beginPath();g.arc(w-140,62,4,0,7);g.fill();
+  rr(g,w-104,30,62,30,8);g.lineWidth=4;g.stroke();
+  g.fillRect(w-98,36,40,18);g.fillRect(w-38,39,6,12);
+  g.beginPath();g.arc(w/2,44,15,0,7);g.fillStyle='#05070c';g.fill();
+  g.beginPath();g.arc(w/2-4,40,5,0,7);g.fillStyle='#2c4a72';g.fill();
+}
+function phoneGlyph(g,x,y,s,col,flip=false){
+  g.save();g.translate(x,y);g.scale(flip?-s:s,s);g.fillStyle=col;g.beginPath();
+  g.moveTo(-.32,-.42);g.quadraticCurveTo(-.48,-.42,-.46,-.2);
+  g.quadraticCurveTo(-.4,.28,.2,.46);g.quadraticCurveTo(.42,.48,.42,.3);
+  g.lineTo(.42,.12);g.quadraticCurveTo(.42,.02,.3,0);g.lineTo(.08,-.04);
+  g.quadraticCurveTo(0,-.02,-.02,.08);g.quadraticCurveTo(-.18,-.06,-.24,-.26);
+  g.quadraticCurveTo(-.12,-.3,-.12,-.4);g.closePath();g.fill();g.restore();
+}
+function eyeGlyph(g,x,y,s,col){
+  g.strokeStyle=col;g.lineWidth=6;
+  g.beginPath();g.ellipse(x,y,30*s,19*s,0,0,7);g.stroke();
+  g.beginPath();g.arc(x,y,9*s,0,7);g.fillStyle=col;g.fill();
+}
+function callBase(g,w,h,lt,active,compact=false){
+  const gr=g.createLinearGradient(0,0,0,h);
+  gr.addColorStop(0,'#1c2a44');gr.addColorStop(.6,'#101a2e');gr.addColorStop(1,'#0a101e');
+  g.fillStyle=gr;g.fillRect(0,0,w,h);
+  statusBar(g,w);
+  const pu=1+Math.sin(lt*4.5)*.03;
+  g.beginPath();g.arc(w/2,335,140*pu,0,7);g.fillStyle='rgba(40,220,255,.13)';g.fill();
+  g.beginPath();g.arc(w/2,335,110,0,7);g.fillStyle='#2a3c5e';g.fill();
+  g.beginPath();g.arc(w/2,300,43,0,7);g.fillStyle='#aebdd6';g.fill();
+  g.beginPath();g.arc(w/2,412,67,Math.PI,0);g.fillStyle='#aebdd6';g.fill();
+  txt(g,'البريد ؟',w/2,compact?512:535,68,'#ffffff');
+  txt(g,'05•• ••• •••',w/2,compact?578:605,42,'#9fb2cf',700,'center',FL);
+  if(!compact)txt(g,active?'مكالمة جارية':'مكالمة واردة…',w/2,668,44,active?'#2ee6a8':'#ff8a80',700);
+  g.beginPath();g.arc(w/2-165,1240,80,0,7);g.fillStyle='#e53935';g.fill();
+  phoneGlyph(g,w/2-165,1240,84,'#ffffff',true);
+  const ap=active?1:1+Math.sin(lt*7)*.06;
+  g.beginPath();g.arc(w/2+165,1240,80*ap,0,7);g.fillStyle='#22c55e';g.fill();
+  phoneGlyph(g,w/2+165,1240,84,'#ffffff');
+  txt(g,'رفض',w/2-165,1372,40,'#c6d2e6',700);
+  txt(g,'ردّ',w/2+165,1372,40,'#c6d2e6',700);
+}
+function bankingBase(g,w,h){
+  g.fillStyle='#eef1f6';g.fillRect(0,0,w,h);
+  const gr=g.createLinearGradient(0,0,w,430);
+  gr.addColorStop(0,'#1d6b45');gr.addColorStop(1,'#14532d');
+  g.fillStyle=gr;g.fillRect(0,0,w,430);
+  statusBar(g,w);
+  txt(g,'حسابي',w-56,150,56,'#ffffff',800,'right');
+  txt(g,'الرصيد',w-56,248,40,'#bfe6d2',700,'right');
+  txt(g,'••• ••• دج',w-56,330,64,'#ffffff',800,'right');
+  ['تحويل','دفع','شحن','سجل'].forEach((s,i)=>{
+    const x=w-120-i*158;
+    g.beginPath();g.arc(x,560,56,0,7);g.fillStyle='#ffffff';g.fill();
+    g.strokeStyle='#1d6b45';g.lineWidth=5;g.stroke();
+    g.strokeStyle='#1d6b45';g.fillStyle='#1d6b45';g.lineWidth=7;g.lineCap='round';g.lineJoin='round';
+    if(i===0){g.beginPath();g.moveTo(x-26,546);g.lineTo(x+22,546);g.moveTo(x+8,532);g.lineTo(x+24,546);g.lineTo(x+8,560);
+      g.moveTo(x+26,578);g.lineTo(x-22,578);g.moveTo(x-8,564);g.lineTo(x-24,578);g.lineTo(x-8,592);g.stroke();}
+    else if(i===1){rr(g,x-32,538,64,46,9);g.stroke();g.beginPath();g.moveTo(x-32,554);g.lineTo(x+32,554);g.stroke();
+      g.fillRect(x-22,568,20,7);}
+    else if(i===2){g.beginPath();g.moveTo(x+8,524);g.lineTo(x-20,566);g.lineTo(x+2,566);g.lineTo(x-8,600);
+      g.lineTo(x+24,554);g.lineTo(x+2,554);g.closePath();g.fill();}
+    else{g.beginPath();[-18,0,18].forEach(dy=>{g.moveTo(x-8,560+dy);g.lineTo(x+28,560+dy);});g.stroke();
+      [-18,0,18].forEach(dy=>{g.beginPath();g.arc(x-24,560+dy,5,0,7);g.fill();});}
+    txt(g,s,x,652,38,'#1b2436',700);
+  });
+  rr(g,56,715,w-112,150,30);g.fillStyle='#ffffff';g.fill();
+  txt(g,'آخر عملية',w-100,765,40,'#5a6a84',700,'right');
+  txt(g,'••• دج',w-100,822,48,'#1b2436',800,'right');
+  ['عملية •••'].forEach((s2,i)=>{
+    const y=1292+i*118;
+    rr(g,56,y,w-112,96,24);g.fillStyle='#ffffff';g.fill();
+    g.beginPath();g.arc(w-118,y+48,30,0,7);g.fillStyle='#d9e8dd';g.fill();
+    txt(g,s2,w-170,y+50,40,'#1b2436',700,'right');
+    txt(g,'•••',120,y+50,40,'#5a6a84',700,'center',FL);
+  });
+  g.fillStyle='#ffffff';g.fillRect(0,h-92,w,92);
+  ['الرئيسية','بطاقتي','المزيد'].forEach((s2,i)=>{
+    txt(g,s2,w-130-i*230,h-44,36,i===0?'#1d6b45':'#8a97ad',700);
+  });
+}
+function shareBanner(g,w,lt,tt){
+  const pu=.55+.45*Math.sin((tt??lt)*2*Math.PI*18/37);
+  rr(g,40,92,w-80,88,44);g.fillStyle='rgba(180,20,30,.95)';g.fill();
+  g.beginPath();g.arc(w-104,136,17,0,7);
+  g.fillStyle=`rgba(255,255,255,${pu})`;g.fill();
+  txt(g,'جارٍ مشاركة شاشتك',w-142,139,44,'#ffffff',800,'right');
+  eyeGlyph(g,128,136,1,'#ffffff');
+  txt(g,'1',72,139,42,'#ffffff',800,'center',FL);
+}
+function otpBanner(g,w,dy){
+  // realistic SMS notification card (generic sender, no real name/logo)
+  g.save();
+  g.shadowColor='rgba(0,0,0,.45)';g.shadowBlur=28;g.shadowOffsetY=10;
+  rr(g,36,dy,w-72,248,36);g.fillStyle='rgba(250,251,253,.98)';g.fill();
+  g.restore();
+  g.beginPath();g.arc(w-104,dy+66,42,0,7);g.fillStyle='#22c55e';g.fill();
+  // envelope glyph inside the messages icon
+  g.strokeStyle='#ffffff';g.lineWidth=6;g.lineJoin='round';
+  rr(g,w-130,dy+46,52,40,8);g.stroke();
+  g.beginPath();g.moveTo(w-130,dy+50);g.lineTo(w-104,dy+72);g.lineTo(w-78,dy+50);g.stroke();
+  txt(g,'رسائل',w-168,dy+58,44,'#1b2436',800,'right');
+  txt(g,'الآن',w-168,dy+104,34,'#8a97ad',700,'right');
+  txt(g,'رمز التحقق:',w-70,dy+168,46,'#1b2436',800,'right');
+  txt(g,'• • • • • •',185,dy+168,46,'#c62828',800,'center',FL);
+  txt(g,'لا تشاركه مع أي أحد',w-70,dy+218,36,'#c62828',700,'right');
+}
+function drawState(g,kind,lt,tt){
+  const w=720,h=1480;
+  if(kind==='call'){callBase(g,w,h,lt,false);return;}
+  if(kind==='pressure'){
+    callBase(g,w,h,lt,true,true);
+    // speech bubble + pressure countdown ring (above caption zone)
+    const pop=spring(lt-0.15);
+    g.save();g.translate(w/2,680);g.scale(Math.max(.01,pop),Math.max(.01,pop));
+    rr(g,-305,-84,610,152,42);g.fillStyle='#ffffff';g.fill();
+    g.beginPath();g.moveTo(60,-84);g.lineTo(105,-140);g.lineTo(140,-84);g.closePath();
+    g.fillStyle='#ffffff';g.fill();
+    txt(g,'حسابك راح يتبلوكا!',52,-30,52,'#c62828');
+    txt(g,'بسرعة، قبل ما يفوت الوقت',52,36,38,'#5a6a84',700);
+    const remain=clamp(1-lt/3.5);
+    g.beginPath();g.arc(-238,-6,42,0,7);g.strokeStyle='rgba(27,36,54,.18)';g.lineWidth=10;g.stroke();
+    g.beginPath();g.arc(-238,-6,42,-Math.PI/2,-Math.PI/2+remain*Math.PI*2);
+    g.strokeStyle='#e53935';g.stroke();
+    txt(g,String(Math.ceil(remain*10)),-238,-3,42,'#1b2436',800,'center',FL);
+    g.restore();
+    return;
+  }
+  if(kind==='install'){
+    g.fillStyle='#eef1f6';g.fillRect(0,0,w,h);
+    statusBar(g,w,false);
+    txt(g,'تثبيت تطبيق',w/2,150,54,'#1b2436');
+    rr(g,56,215,w-112,560,36);g.fillStyle='#ffffff';g.fill();
+    rr(g,w/2-80,262,160,160,40);g.fillStyle='#e53935';g.fill();
+    txt(g,'!',w/2,350,108,'#ffffff');
+    txt(g,'مساعدة سريعة',w/2,488,54,'#1b2436');
+    txt(g,'تطبيق تحكّم عن بُعد',w/2,556,42,'#e53935',700);
+    g.strokeStyle='#d5dbe6';g.lineWidth=3;
+    g.beginPath();g.moveTo(110,612);g.lineTo(w-110,612);g.stroke();
+    txt(g,'يطلب الوصول إلى:',w-110,662,40,'#5a6a84',700,'right');
+    txt(g,'الشاشة كاملة • الرسائل • إمكانية الوصول',w/2,726,40,'#e53935',700);
+    // permission button: pulsing focus ring, tap ripple at the end
+    const pu=1+Math.sin(lt*5)*.025;
+    g.save();g.translate(w/2,1340);g.scale(pu,pu);
+    rr(g,-290,-62,580,124,62);g.fillStyle='#f5c518';g.fill();
+    g.strokeStyle='#e53935';g.lineWidth=6;g.stroke();
+    txt(g,'السماح بالتحكم',0,3,54,'#1b2436');
+    g.restore();
+    const tap=seg(lt,4.55,0.45);
+    if(tap>0){
+      g.beginPath();g.arc(w/2,1340,30+tap*120,0,7);
+      g.strokeStyle=`rgba(229,57,53,${1-tap})`;g.lineWidth=10;g.stroke();
+      g.beginPath();g.arc(w/2,1340,26,0,7);g.fillStyle='rgba(27,36,54,.55)';g.fill();
+    }
+    txt(g,'⚠ من خارج المتجر الرسمي',w/2,855,46,'#e53935');
+    txt(g,'مصدر غير معروف',w/2,1452,38,'#e53935',700);
+    return;
+  }
+  if(kind==='share'||kind==='otp'||kind==='otpHook'){
+    bankingBase(g,w,h);
+    shareBanner(g,w,lt,tt);
+    if(kind==='share'){
+      rr(g,150,1150,w-300,104,52);g.fillStyle='#e53935';g.fill();
+      txt(g,'إيقاف المشاركة',w/2,1204,46,'#ffffff');
+    }else{
+      const dy=kind==='otpHook'?196:lerp(-250,196,outExpo(seg(lt,0.1,0.55)));
+      otpBanner(g,w,dy);
+      if(kind==='otp'&&lt>1.1)txt(g,'قراه… بلا ما تقولو',w/2,1215,54,'#e53935');
+    }
+    return;
+  }
+  if(kind==='shield'){
+    const gr=g.createLinearGradient(0,0,0,h);
+    gr.addColorStop(0,'#0f3d28');gr.addColorStop(1,'#0a2418');
+    g.fillStyle=gr;g.fillRect(0,0,w,h);
+    statusBar(g,w);
+    g.strokeStyle='#2ee6a8';g.lineWidth=16;g.lineJoin='round';
+    g.beginPath();
+    g.moveTo(w/2,300);g.lineTo(w/2+150,365);g.lineTo(w/2+150,560);
+    g.quadraticCurveTo(w/2+150,730,w/2,800);
+    g.quadraticCurveTo(w/2-150,730,w/2-150,560);
+    g.lineTo(w/2-150,365);g.closePath();g.stroke();
+    g.beginPath();g.moveTo(w/2-72,545);g.lineTo(w/2-18,612);g.lineTo(w/2+82,468);
+    g.lineWidth=26;g.lineCap='round';g.stroke();
+    txt(g,'انقطعت المشاركة',w/2,905,60,'#2ee6a8');
+    txt(g,'لا مشاركة شاشة لأي أحد',w/2,995,48,'#ffffff',700);
+    return;
+  }
+  if(kind==='help'){
+    g.fillStyle='#101828';g.fillRect(0,0,w,h);
+    statusBar(g,w);
+    txt(g,'طحت فيها؟',w/2,205,64,'#ffffff');
+    const acts=[['قطّع النت','wifi'],['نحّي التطبيق','trash'],['عيّط','call']];
+    acts.forEach(([label,kind2],i)=>{
+      const x=w-140-i*220, pop=spring(lt-0.15-i*0.35);
+      g.save();g.translate(x,420);g.scale(Math.max(.01,pop),Math.max(.01,pop));
+      g.beginPath();g.arc(0,0,82,0,7);g.fillStyle='#173a4d';g.fill();
+      g.strokeStyle='#28dcff';g.lineWidth=4;g.stroke();
+      g.strokeStyle='#28dcff';g.fillStyle='#28dcff';g.lineWidth=8;g.lineCap='round';g.lineJoin='round';
+      if(kind2==='wifi'){
+        for(let k=0;k<3;k++){g.beginPath();g.arc(0,26,20+k*20,Math.PI*1.2,Math.PI*1.8);g.stroke();}
+        g.beginPath();g.arc(0,26,6,0,7);g.fill();
+        g.strokeStyle='#ff4040';g.lineWidth=10;
+        g.beginPath();g.moveTo(-48,-48);g.lineTo(48,48);g.stroke();
+      }else if(kind2==='trash'){
+        g.beginPath();g.moveTo(-34,-22);g.lineTo(34,-22);g.moveTo(-14,-22);g.lineTo(-14,-40);
+        g.lineTo(14,-40);g.lineTo(14,-22);g.stroke();
+        rr(g,-28,-14,56,62,8);g.stroke();
+        g.beginPath();g.moveTo(-10,2);g.lineTo(-10,34);g.moveTo(10,2);g.lineTo(10,34);g.stroke();
+      }else{
+        phoneGlyph(g,0,0,92,'#28dcff');
+      }
+      txt(g,label,0,132,34,'#e8edf7',700);
+      g.restore();
+    });
+    txt(g,'عند الشك اتصل',w/2,760,52,'#ffffff');
+    const big=spring(lt-1.2);
+    g.save();g.translate(w/2,965);g.scale(Math.max(.01,big),Math.max(.01,big));
+    txt(g,'1530',0,0,250,'#28dcff',800,'center',FL);
+    g.restore();
+    txt(g,'مركز نداء بريد الجزائر',w/2,1165,46,'#9fb2cf',700);
+    g.beginPath();g.arc(w/2,1345,64,0,7);g.fillStyle='#22c55e';g.fill();
+    phoneGlyph(g,w/2,1345,68,'#ffffff');
+    return;
+  }
+}
+// draw a phone screen for absolute time tt, with 0.27s in-canvas transition
+// (old state shrinks to 0.94 under the new one fading/scaling in)
+function drawPhoneScreen(phone,tt){
+  const {ctx,tex}=phone;
+  ctx.setTransform(SW/720,0,0,SH/1480,0,0);
+  ctx.fillStyle='#0a101e';ctx.fillRect(0,0,720,1480); // no history leak
+  const {i,s,lt}=segAt(tt);
+  const tr=seg(lt,0,0.27);
+  if(i>0&&tr<1&&SEGS[i-1].scr!==s.scr){
+    ctx.save();
+    ctx.translate(360,740);ctx.scale(0.94,0.94);ctx.translate(-360,-740);
+    drawState(ctx,SEGS[i-1].scr,SEGS[i-1].b-SEGS[i-1].a,tt);
+    ctx.restore();
+    ctx.save();ctx.globalAlpha=tr;
+    const sc=0.97+0.03*tr;
+    ctx.translate(360,740);ctx.scale(sc,sc);ctx.translate(-360,-740);
+    drawState(ctx,s.scr,lt,tt);
+    ctx.restore();
+  }else{
+    drawState(ctx,s.scr,lt,tt);
+  }
+  tex.needsUpdate=true;
+}
+
+// ---------- overlay text (safe box x120..780, y290..1240) ----------
+const SAFE_CX=520, SAFE_W=660;
+function fitSize(ctx,text,size,weight,maxW){
+  ctx.font=`${weight} ${size}px ${F}`;
+  const w=ctx.measureText(text).width;
+  return w>maxW?Math.floor(size*maxW/w):size;
+}
+function drawTitle(ctx,text,y,size,col,alpha,scale=1){
+  if(alpha<=0)return;
+  ctx.save();ctx.globalAlpha=alpha;
+  ctx.translate(655,y);ctx.scale(scale,scale);
+  const s=fitSize(ctx,text,size,800,SAFE_W-44);
+  ctx.font=`800 ${s}px ${F}`;ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.direction='rtl';
+  ctx.lineJoin='round';ctx.lineWidth=Math.max(6,s*0.11);
+  ctx.strokeStyle='rgba(5,8,16,.92)';
+  ctx.strokeText(text,0,0);
+  ctx.shadowBlur=26;ctx.shadowColor=col;
+  ctx.fillStyle='#ffffff';ctx.fillText(text,0,0);
+  ctx.restore();
+}
+// RTL whole-word karaoke: words measured, laid right-to-left, active word
+// highlighted. Never letter-split, no letterSpacing.
+function drawCaption(ctx,cap,progress,col,alpha,slideY){
+  if(alpha<=0)return;
+  const words=cap.split(' ');
+  const gap=13,padX=22,padY=15,maxW=600-padX*2;
+  let size=50,widths,lines;
+  for(;;){
+    ctx.font=`800 ${size}px ${F}`;
+    widths=words.map(s=>ctx.measureText(s).width);
+    lines=[[]];let lw=0;
+    words.forEach((s,i)=>{
+      const need=widths[i]+(lines[lines.length-1].length?gap:0);
+      if(lw+need>maxW&&lines[lines.length-1].length){lines.push([]);lw=0;}
+      lines[lines.length-1].push(i);lw+=widths[i]+gap;
+    });
+    if(lines.length<=2||size<=40)break;
+    size-=4;
+  }
+  const lineH=Math.round(size*1.44),boxH=lines.length*lineH+padY*2;
+  const boxW=Math.min(600,Math.max(...lines.map(l=>l.reduce((a,i)=>a+widths[i]+gap,0)-gap))+padX*2);
+  const x0=SAFE_CX-boxW/2,y0=1742-boxH/2+slideY;
+  ctx.save();ctx.globalAlpha=alpha;
+  rr(ctx,x0,y0,boxW,boxH,32);
+  ctx.fillStyle='rgba(6,10,20,.90)';ctx.fill();
+  ctx.strokeStyle=col;ctx.lineWidth=3;ctx.stroke();
+  const active=Math.min(words.length-1,Math.floor(progress*words.length));
+  ctx.textBaseline='middle';ctx.direction='rtl';
+  lines.forEach((line,li)=>{
+    const total=line.reduce((a,i)=>a+widths[i]+gap,0)-gap;
+    let x=SAFE_CX+total/2;
+    const y=y0+padY+lineH*(li+.5);
+    line.forEach(i=>{
+      x-=widths[i];
+      ctx.font=`800 ${size}px ${F}`;ctx.textAlign='left';
+      ctx.lineJoin='round';ctx.lineWidth=7;ctx.strokeStyle='rgba(5,8,16,.9)';
+      ctx.strokeText(words[i],x,y);
+      ctx.shadowBlur=i===active?18:0;ctx.shadowColor=col;
+      ctx.fillStyle=i===active?col:(i<active?'#ffffff':'rgba(255,255,255,.5)');
+      ctx.fillText(words[i],x,y);
+      x-=gap;
+    });
+  });
+  ctx.restore();
+}
+// steps beat: red stamp «اقطع» then 3 steps accumulate (the main element)
+const STEPS=['ما تنزّل والو','ما تشارك شاشتك مع حتى واحد'];
+function drawSteps(ctx,t){
+  const stampIn=spring(t-25.15);
+  if(stampIn>0){
+    ctx.save();
+    ctx.translate(SAFE_CX,655);ctx.rotate(-0.14);
+    const sc=0.6+0.4*stampIn;ctx.scale(sc,sc);
+    ctx.globalAlpha=clamp(stampIn*1.6);
+    ctx.font=`800 92px ${F}`;ctx.textAlign='center';ctx.textBaseline='middle';ctx.direction='rtl';
+    const w=ctx.measureText('كوبي في الوجه!').width;
+    rr(ctx,-w/2-44,-92,w+88,184,26);
+    ctx.strokeStyle='#ff3030';ctx.lineWidth=10;ctx.stroke();
+    ctx.lineWidth=8;ctx.strokeStyle='rgba(5,8,16,.85)';ctx.lineJoin='round';
+    ctx.strokeText('كوبي في الوجه!',0,4);
+    ctx.fillStyle='#ff4040';ctx.fillText('كوبي في الوجه!',0,4);
+    ctx.restore();
+  }
+  STEPS.forEach((s,k)=>{
+    const a=26.1+k*1.55, p=seg(t,a,IN);
+    if(p<=0)return;
+    const y=905+k*128, slide=(1-outExpo(p))*70;
+    ctx.save();ctx.globalAlpha=p;
+    const size=fitSize(ctx,s,62,800,SAFE_W-150);
+    ctx.font=`800 ${size}px ${F}`;
+    const tw=ctx.measureText(s).width;
+    const bw=Math.min(SAFE_W,tw+150), x0=SAFE_CX-bw/2+slide;
+    rr(ctx,x0,y-52,bw,104,52);
+    ctx.fillStyle='rgba(6,20,14,.88)';ctx.fill();
+    ctx.strokeStyle='#2ee6a8';ctx.lineWidth=3;ctx.stroke();
+    // check disc at right (RTL start)
+    g_disc(ctx,x0+bw-56,y);
+    ctx.direction='rtl';ctx.textAlign='right';ctx.textBaseline='middle';
+    ctx.fillStyle='#ffffff';ctx.fillText(s,x0+bw-104,y+2);
+    ctx.restore();
+  });
+}
+function g_disc(ctx,x,y){
+  ctx.beginPath();ctx.arc(x,y,30,0,7);ctx.fillStyle='#2ee6a8';ctx.fill();
+  ctx.beginPath();ctx.moveTo(x-14,y+1);ctx.lineTo(x-4,y+12);ctx.lineTo(x+16,y-12);
+  ctx.strokeStyle='#06251a';ctx.lineWidth=8;ctx.lineCap='round';ctx.lineJoin='round';ctx.stroke();
+}
+function drawChannelStamp(ctx,alpha){
+  if(alpha<=0)return;
+  ctx.save();ctx.globalAlpha=alpha;
+  const a='الأستاذ يحياوي',b='prof.yahiaoui.dz';
+  ctx.font=`700 36px ${F}`;const wa=ctx.measureText(a).width;
+  ctx.font=`700 36px ${FL}`;const wb=ctx.measureText(b).width;
+  const total=wa+34+wb,x0=SAFE_CX-total/2,y=258;
+  rr(ctx,x0-26,y-36,total+52,72,36);
+  ctx.fillStyle='rgba(6,10,20,.8)';ctx.fill();
+  ctx.strokeStyle='rgba(255,224,61,.75)';ctx.lineWidth=2.5;ctx.stroke();
+  ctx.textBaseline='middle';
+  ctx.font=`700 36px ${F}`;ctx.textAlign='left';ctx.direction='rtl';
+  ctx.fillStyle='#ffe03d';ctx.fillText(a,x0+wb+34,y);
+  ctx.font=`700 36px ${FL}`;ctx.direction='ltr';
+  ctx.fillText(b,x0,y);
+  ctx.restore();
+}
+function drawRedStamp(ctx,t){
+  const p=spring(t-5.65);
+  if(p<=0||t>=9)return;
+  const a=clamp(p*1.6)*(1-seg(t,8.75,OUT));
+  ctx.save();ctx.globalAlpha=a;
+  ctx.translate(520,1510);ctx.rotate(-0.07);
+  const sc=0.7+0.3*p;ctx.scale(sc,sc);
+  ctx.font=`800 54px ${F}`;ctx.direction='rtl';
+  const w=ctx.measureText('البريد جامي يعيطلك يطلب تطبيق!').width;
+  rr(ctx,-w/2-40,-74,w+80,148,24);
+  ctx.fillStyle='rgba(90,6,12,.88)';ctx.fill();
+  ctx.strokeStyle='#ff3030';ctx.lineWidth=9;ctx.stroke();
+  ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillStyle='#ffffff';ctx.fillText('البريد جامي يعيطلك يطلب تطبيق!',0,4);
+  ctx.restore();
+}
+function drawScammerLabel(ctx,W,H,t,alpha){
+  // small red chip above scammer phone, projected each frame
+  if(alpha<=0)return;
+  const v=new T.Vector3();
+  scammer.group.updateMatrixWorld();
+  v.set(0,2.85,0).applyMatrix4(scammer.group.matrixWorld).project(camera);
+  const x=(v.x*.5+.5)*W, y=(-v.y*.5+.5)*H;
+  ctx.save();ctx.globalAlpha=alpha;
+  ctx.font=`800 46px ${F}`;
+  const w=ctx.measureText('المحتال').width;
+  rr(ctx,x-w/2-58,y-38,w+116,76,38);
+  ctx.fillStyle='rgba(120,10,16,.92)';ctx.fill();
+  ctx.strokeStyle='#ff4040';ctx.lineWidth=3;ctx.stroke();
+  ctx.direction='rtl';ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillStyle='#ffffff';ctx.fillText('المحتال',x-26,y+2);
+  eyeGlyph(ctx,x+w/2+24,y,0.62,'#ffffff');
+  ctx.restore();
+}
+
+// camera keyframes: move, then hold (FOV 30)
+const CAM=[
+ [0,   0,0.15,15.9, 0.05],[2,   0,0.15,15.9, 0.05],
+ [2.7, 0.35,0.1,15.4,0.0],[5.5, 0.35,0.1,15.4,0.0],
+ [6.2, 0.1,0.05,15.1,0.0],[9,   0.1,0.05,15.1,0.0],
+ [10.2,-0.4,-0.55,13.1,-0.85],[13.6,-0.4,-0.55,13.1,-0.85],
+ [14.5,0,0.1,15.5,0.0],[18,  0,0.1,15.5,0.0],
+ [21,  0,0.12,14.6,0.02],[25, 0,0.12,14.6,0.02],
+ [25.8,0,0.15,16.2,0.05],[31, 0,0.15,16.2,0.05],
+ [31.8,0,0.12,15.7,0.03],[35, 0,0.12,15.7,0.03],
+ [36.2,0,0.15,15.9,0.05],[37, 0,0.15,15.9,0.05],
+];
+function camAt(t){
+  for(let i=0;i<CAM.length-1;i++){
+    const [t0,...a]=CAM[i],[t1,...b]=CAM[i+1];
+    if(t<=t1||i===CAM.length-2){
+      const p=smooth(seg(t,t0,Math.max(.001,t1-t0)));
+      return a.map((v,k)=>lerp(v,b[k],p));
+    }
+  }
+}
+
+st.start((t)=>{
+  const {W,H,ctx}=st;
+  const {i,s,lt}=segAt(t);
+  // freeze envelope for re-hook: sway/bob settle to stillness 18.3..20.7
+  const freeze=1; // no freeze (Gemini): re-hook is a pulse + zoom instead
+  const pulse=seg(t,18,0.12)*(1-seg(t,18.65,0.55));
+  const sway=Math.sin(t*2*Math.PI*3/DUR)*0.122*freeze; // ±7deg, loops
+  const bob=Math.sin(t*2*Math.PI*4/DUR)*0.05*freeze;
+
+  // activation (14s tap) and cut (25s) envelopes; both release for loop
+  const act=spring(t-14)*(1-smooth(seg(t,35.6,1.1)));
+  const cut=smooth(seg(t,25.1,0.5))*(1-smooth(seg(t,35.6,1.1)));
+  const shake=t>14?Math.exp(-7*(t-14))*Math.sin(64*(t-14))*0.055:0;
+
+  victim.group.scale.setScalar(1.0);
+  victim.group.position.set(0.42+shake,-0.42+bob,0);
+  victim.group.rotation.set(Math.sin(t*2*Math.PI*2/DUR)*0.02*freeze,sway,0);
+  const sc=(lerp(0.45,0.50,clamp(act))-0.04*cut)*(1+0.2*pulse);
+  scammer.group.scale.setScalar(sc);
+  scammer.group.position.set(
+    lerp(-1.52,-1.42,clamp(act)),
+    lerp(2.28,2.18,clamp(act))-0.3*cut+bob*0.7,
+    lerp(-1.15,-0.9,clamp(act)));
+  scammer.group.rotation.set(0,0.24+sway*0.6,-0.045-0.13*cut);
+  redLight.intensity=7*clamp(act)*(1-cut)+1.2;
+  glow.material.opacity=0.30+0.45*clamp(act)*(1-cut*0.8);
+  glow.position.x=scammer.group.position.x;
+  glow.position.y=scammer.group.position.y;
+
+  // screens: victim at t, scammer mirrors at t-0.15; after the cut the
+  // scammer screen freezes then dies (connection severed), revives for loop
+  drawPhoneScreen(victim,t);
+  if(cut>0.02&&t<35.6){
+    drawPhoneScreen(scammer,25.05-MIRROR);
+    const g=scammer.ctx;
+    g.setTransform(SW/720,0,0,SH/1480,0,0);
+    g.fillStyle=`rgba(4,6,10,${0.82*cut})`;g.fillRect(0,0,720,1480);
+    if(cut>0.5){
+      g.strokeStyle=`rgba(255,64,64,${cut})`;g.lineWidth=30;g.lineCap='round';
+      g.beginPath();g.moveTo(250,560);g.lineTo(470,780);
+      g.moveTo(470,560);g.lineTo(250,780);g.stroke();
+      txt(g,'انقطع الاتصال',360,900,56,'#ff8080');
+    }
+    scammer.tex.needsUpdate=true;
+  }else{
+    drawPhoneScreen(scammer,Math.max(0,t-MIRROR));
+  }
+  victim.glareTex.offset.set((t*(2/DUR))%1,0);
+  scammer.glareTex.offset.set((t*(2/DUR)+0.4)%1,0);
+
+  // data-flow dots along a curve victim -> scammer
+  const flow=(0.35+0.65*clamp(act))*(1-cut);
+  dots.forEach((d,k)=>{
+    const p=(t*(12/DUR)+k/dots.length)%1;
+    const x=lerp(-0.15,-1.15,p), y=lerp(1.55,2.25,p)+Math.sin(p*Math.PI)*0.45;
+    d.position.set(x,y,lerp(0.25,-0.7,p));
+    d.material.opacity=flow*Math.sin(p*Math.PI);
+    const ds=0.7+0.6*Math.sin(p*Math.PI);d.scale.setScalar(ds);
+  });
+  // shockwaves: tap at 14, OTP copy at ~21.35
+  [[wave1,14,0.42,-0.42,3.4],[wave2,21.35,0.42,0.9,2.6],[wave3,18,-1.47,2.23,1.7]].forEach(([m,t0,x,y,max])=>{
+    const p=seg(t,t0,0.85);
+    m.visible=p>0&&p<1;
+    if(m.visible){
+      m.position.set(x,y,0.45);
+      m.scale.setScalar(0.3+p*max);
+      m.material.opacity=0.75*(1-p);
+    }
+  });
+
+  const [cx,cy,cz,ly]=camAt(t);
+  camera.position.set(cx,cy,cz);
+  camera.lookAt(0,ly,0);
+
+  if(renderer.domElement.width!==W||renderer.domElement.height!==H)renderer.setSize(W,H,false);
+  renderer.render(scene,camera);
+  ctx.drawImage(renderer.domElement,0,0,W,H);
+
+  // darkening: re-hook freeze + steps readability (over 3D, under text)
+  const dark=0.30*smooth(seg(t,25,0.4))*(1-smooth(seg(t,30.6,0.4)));
+  if(pulse>0){ctx.fillStyle=`rgba(200,20,30,${0.20*pulse})`;ctx.fillRect(0,0,W,H);}
+  if(dark>0){ctx.fillStyle=`rgba(3,5,10,${dark})`;ctx.fillRect(0,0,W,H);}
+  const vg=ctx.createRadialGradient(W*.5,H*.44,H*.16,W*.5,H*.5,Math.hypot(W,H)*.56);
+  vg.addColorStop(0,'rgba(0,0,0,0)');vg.addColorStop(1,'rgba(0,0,0,.40)');
+  ctx.fillStyle=vg;ctx.fillRect(0,0,W,H);
+
+  drawScammerLabel(ctx,W,H,t,0.95*(1-cut*0.55));
+  drawRedStamp(ctx,t);
+
+  // ONE main text element: hook title / re-hook title / steps / stamp+title
+  if(t<2)drawTitle(ctx,'راه يشوف تيليفونك!',330,92,'#ff4040',
+    1-seg(t,2-OUT,OUT));                       // ready at frame 0, no fade-in
+  else if(t>=18&&t<21)drawTitle(ctx,'ما قلتلوش الكود',330,92,'#ffe03d',
+
+    seg(t,18,IN)*(1-seg(t,21-OUT,OUT)));
+  else if(t>=25&&t<31)drawSteps(ctx,t);
+  else if(t>=35){
+    drawChannelStamp(ctx,seg(t,35,IN)*(1-seg(t,36.05,OUT)));
+    drawTitle(ctx,'راه يشوف تيليفونك!',330,92,'#ff4040',seg(t,36.2,IN));
+  }
+  // caption karaoke (suppressed during steps: steps ARE the line)
+  if(!(t>=25&&t<31)){
+    const aIn=i===0?1:seg(lt,0,IN);            // hook caption ready frame 0
+    const aOut=1-seg(lt,(s.b-s.a)-OUT,OUT);
+    const slide=(1-outExpo(aIn))*26;
+    drawCaption(ctx,s.cap,clamp(lt/((s.b-s.a)-0.3)),s.col,
+      Math.min(aIn,aOut),slide);
+    if(t>36.5) // loop seam: hook caption returns, matches frame 0
+      drawCaption(ctx,SEGS[0].cap,0,SEGS[0].col,seg(t,36.5,IN),0);
+  }
+});
+</script></body></html>
