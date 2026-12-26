@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="ar"><head><meta charset="utf-8">
+<title>Sea Cables — كابلات البحر</title>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}</script>
+</head><body>
+<script type="module">
+import * as T from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { ExplainerStage } from '/core/runtime/stage.js';
+
+// Sea cables, Fusha narration/captions (teacher order 26 Dec 2026).
+// Vertical 1080x1920, 37s, 30fps, pure function of t, hook frame 0,
+// whole-word RTL karaoke captions, channel stamp from segment 2,
+// loop ending returns to hook composition. No real cable/company names.
+const DUR=37,FPS=30,IN=8/FPS,OUT=5/FPS;
+const clamp=x=>Math.min(1,Math.max(0,x));
+const lerp=(a,b,x)=>a+(b-a)*x;
+const seg=(t,a,d)=>clamp((t-a)/d);
+const smooth=x=>{x=clamp(x);return x*x*(3-2*x);};
+const outExpo=x=>x>=1?1:1-Math.pow(2,-10*x);
+const spring=s=>s<=0?0:1-Math.exp(-9*s)*Math.cos(14*s);
+const SEGS=[
+ {a:0, b:3,  cap:'رسالتك تعبر البحر في ثانية؟',col:'#28dcff'},
+ {a:3, b:9,  cap:'نغوص تحت الماء… هنا يمر كابل ضخم يحمل بياناتك',col:'#28dcff'},
+ {a:9, b:16, cap:'في داخله ألياف زجاجية رفيعة، تحميها طبقات قوية',col:'#ffe03d'},
+ {a:16,b:23, cap:'من نقاط على ساحل الجزائر إلى أوروبا، عبر البحر المتوسط',col:'#2ee6a8'},
+ {a:23,b:30, cap:'الضوء يسري داخل الألياف فيحمل رسائلك في لحظات',col:'#ffe03d'},
+ {a:30,b:34, cap:'وإذا انقطع كابل، تتباطأ الشبكة وتسلك البيانات مسارات أخرى',col:'#ff5252'},
+ {a:34,b:37, cap:'تابعنا لتعرف ما يحدث خلف الشاشة',col:'#ffe03d'},
+];
+function segAt(t){for(let i=0;i<SEGS.length;i++)if(t<SEGS[i].b||i===6)return{i,s:SEGS[i],lt:t-SEGS[i].a};}
+const st=new ExplainerStage({id:'sea-cable',title:'Sea Cables',duration:DUR,fps:FPS,aspect:'9:16',events:[]});
+const F='"Noto Sans Arabic","Segoe UI",Arial,sans-serif';
+const FL='Arial,"Noto Sans Arabic",sans-serif';
+await Promise.all([document.fonts.load('800 80px "Noto Sans Arabic"'),document.fonts.load('700 80px "Noto Sans Arabic"')]).catch(()=>{});
+const renderer=new T.WebGLRenderer({antialias:true});
+renderer.outputColorSpace=T.SRGBColorSpace;
+renderer.toneMapping=T.NeutralToneMapping;renderer.toneMappingExposure=1.08;
+const scene=new T.Scene();scene.background=new T.Color('#04101f');
+const pmrem=new T.PMREMGenerator(renderer);
+scene.environment=pmrem.fromScene(new RoomEnvironment(),0.04).texture;
+scene.environmentIntensity=0.5;
+const camera=new T.PerspectiveCamera(32,1080/1920,.1,90);
+const key=new T.DirectionalLight(0xfff1e0,2.4);key.position.set(-4,5,6);scene.add(key);
+const rim=new T.DirectionalLight(0x28dcff,4.5);rim.position.set(5,2,-4);scene.add(rim);
+scene.add(new T.AmbientLight(0x224466,0.7));
+function gradientTex(w,h,stops,radial){const c=document.createElement('canvas');c.width=w;c.height=h;const g=c.getContext('2d');
+ const gr=radial?g.createRadialGradient(w/2,h/2,10,w/2,h/2,w/2):g.createLinearGradient(0,0,0,h);
+ stops.forEach(([o,col])=>gr.addColorStop(o,col));g.fillStyle=gr;g.fillRect(0,0,w,h);
+ const tx=new T.CanvasTexture(c);tx.colorSpace=T.SRGBColorSpace;return tx;}
+const backdrop=new T.Mesh(new T.PlaneGeometry(36,64),new T.MeshBasicMaterial({map:gradientTex(64,512,[[0,'#0a2a4a'],[.5,'#04182e'],[1,'#020a16']]),toneMapped:false}));
+backdrop.position.z=-11;scene.add(backdrop);
+// bubbles (deterministic)
+const bubbles=[];
+for(let i=0;i<46;i++){const r=0.03+((i*37)%10)*0.012;
+ const m=new T.Mesh(new T.SphereGeometry(r,10,8),new T.MeshBasicMaterial({color:0x9fe8ff,transparent:true,opacity:.35,toneMapped:false}));
+ m.userData={x:((i*53)%100)/100*7-3.5,z:-2-((i*29)%40)/10,sp:0.25+((i*17)%10)*0.05,ph:i*1.7};
+ scene.add(m);bubbles.push(m);}
+// earth with abstract continents
+function earthTex(){const c=document.createElement('canvas');c.width=1024;c.height=512;const g=c.getContext('2d');
+ const gr=g.createLinearGradient(0,0,0,512);gr.addColorStop(0,'#1b6fb8');gr.addColorStop(.5,'#0d4d8f');gr.addColorStop(1,'#083a6e');
+ g.fillStyle=gr;g.fillRect(0,0,1024,512);
+ g.fillStyle='#2fae6e';
+ const blob=(x,y,rx,ry)=>{g.beginPath();g.ellipse(x,y,rx,ry,0.3,0,7);g.fill();};
+ // stylised Africa + Europe centred
+ blob(512,300,120,150);blob(470,210,150,55);blob(540,150,110,45);blob(620,120,90,40);
+ blob(300,180,90,70);blob(760,200,110,80);blob(700,330,70,50);blob(180,320,60,45);
+ g.fillStyle='rgba(255,255,255,.85)';g.fillRect(0,0,1024,26);g.fillRect(0,486,1024,26);
+ const tx=new T.CanvasTexture(c);tx.colorSpace=T.SRGBColorSpace;return tx;}
+const earth=new T.Mesh(new T.SphereGeometry(2.15,48,36),
+ new T.MeshStandardMaterial({map:earthTex(),roughness:.55,metalness:.05}));
+earth.position.set(0,0.55,-1);scene.add(earth);
+const atmo=new T.Mesh(new T.SphereGeometry(2.28,48,36),
+ new T.MeshBasicMaterial({color:0x28dcff,transparent:true,opacity:.13,side:T.BackSide,toneMapped:false}));
+atmo.position.copy(earth.position);scene.add(atmo);
+// main cable curve from earth down into sea
+function tube(points,radius,color,emissive){const curve=new T.CatmullRomCurve3(points.map(p=>new T.Vector3(...p)));
+ const m=new T.Mesh(new T.TubeGeometry(curve,80,radius,14),
+  new T.MeshStandardMaterial({color,roughness:.35,metalness:.55,emissive:emissive||0x000000,emissiveIntensity:.6}));
+ scene.add(m);return{mesh:m,curve};}
+const mainCable=tube([[0.4,1.9,0.6],[0.9,0.6,1.1],[0.2,-0.9,1.4],[-0.7,-2.2,1.2],[-0.2,-3.6,0.8]],0.17,0x1c2b3a,0x06283d);
+const cable2=tube([[-1.6,-3.4,-0.5],[-0.6,-2.4,0.2],[0.8,-2.8,0.4],[1.9,-3.8,-0.3]],0.11,0x24384c,0x06283d);
+// light pulses along cables
+const pulses=[];
+for(let i=0;i<14;i++){const m=new T.Mesh(new T.SphereGeometry(0.14,12,10),
+ new T.MeshBasicMaterial({color:i%3?0x28dcff:0xffe03d,toneMapped:false,transparent:true}));
+ scene.add(m);pulses.push(m);}
+// cross-section group: concentric cylinders + fibre strands
+const cross=new T.Group();cross.position.set(0,0.35,0);scene.add(cross);
+[[1.55,0x2b3f55],[1.28,0x8a5a2b],[1.02,0x3a6ea8],[0.78,0xd8dee8]].forEach(([r,col],k)=>{
+ const cyl=new T.Mesh(new T.CylinderGeometry(r,r,0.55,56,1,true),
+  new T.MeshStandardMaterial({color:col,roughness:.4,metalness:.5,side:T.DoubleSide}));
+ cyl.rotation.x=Math.PI/2;cyl.position.z=-k*0.14;cross.add(cyl);
+ const ring=new T.Mesh(new T.RingGeometry(k===3?0.2:r-0.26,r,56),
+  new T.MeshStandardMaterial({color:col,roughness:.45,metalness:.4,side:T.DoubleSide}));
+ ring.position.z=0.28-k*0.14;cross.add(ring);});
+const fibres=[];
+for(let i=0;i<9;i++){const a=i/9*Math.PI*2,r=i===0?0:0.42;
+ const f=new T.Mesh(new T.CylinderGeometry(0.085,0.085,1.5,14),
+  new T.MeshBasicMaterial({color:i%2?0x28dcff:0xffe03d,toneMapped:false}));
+ f.rotation.x=Math.PI/2;f.position.set(Math.cos(a)*r,Math.sin(a)*r,0.45);cross.add(f);fibres.push(f);}
+// map plane (canvas): Mediterranean stylised
+function mapTex(){const c=document.createElement('canvas');c.width=900;c.height=1100;const g=c.getContext('2d');
+ const gr=g.createLinearGradient(0,0,0,1100);gr.addColorStop(0,'#0d4d8f');gr.addColorStop(1,'#062f5c');
+ g.fillStyle=gr;g.fillRect(0,0,900,1100);
+ g.fillStyle='#c9a86a';
+ g.beginPath();g.moveTo(0,0);g.lineTo(900,0);g.lineTo(900,300);g.bezierCurveTo(650,380,520,300,380,360);g.bezierCurveTo(220,430,90,360,0,420);g.closePath();g.fill(); // Europe top
+ g.beginPath();g.moveTo(0,1100);g.lineTo(900,1100);g.lineTo(900,760);g.bezierCurveTo(680,690,540,770,400,710);g.bezierCurveTo(240,640,110,730,0,680);g.closePath();g.fill(); // Africa bottom
+ g.fillStyle='#2fae6e';g.beginPath();g.ellipse(450,905,300,120,0,0,7);g.fill();
+ g.fillStyle='#ffffff';g.font=`800 54px ${F}`;g.textAlign='center';g.direction='rtl';
+ g.fillText('أوروبا',450,170);g.fillText('الجزائر',450,930);
+ g.font=`700 40px ${F}`;g.fillStyle='#bfeaff';g.fillText('البحر المتوسط',450,545);
+ const tx=new T.CanvasTexture(c);tx.colorSpace=T.SRGBColorSpace;tx.anisotropy=8;return tx;}
+const map=new T.Mesh(new T.PlaneGeometry(4.4,5.4),
+ new T.MeshBasicMaterial({map:mapTex(),toneMapped:false,transparent:true}));
+map.position.set(0,0.35,-0.6);map.scale.setScalar(0.84);scene.add(map);
+// routes on map (in map local-ish world coords)
+const routes=[];
+[[ -1.1,-1.15,-0.7,1.55],[0,-1.3,0.15,1.7],[1.1,-1.15,0.95,1.5]].forEach(([x1,y1,x2,y2])=>{
+ const r=tube([[x1,y1+0.35,0.1],[(x1+x2)/2+0.35,(y1+y2)/2+0.35,0.35],[x2,y2+0.35,0.1]],0.035,0x28dcff,0x28dcff);
+ routes.push(r);
+ [[x1,y1],[x2,y2]].forEach(([x,y])=>{const d=new T.Mesh(new T.SphereGeometry(0.11,16,12),
+   new T.MeshBasicMaterial({color:0xffe03d,toneMapped:false}));d.position.set(x,y+0.35,0.15);scene.add(d);routes.push({mesh:d});});});
+// speed streaks
+const streaks=[];
+for(let i=0;i<26;i++){const m=new T.Mesh(new T.BoxGeometry(0.9,0.035,0.035),
+ new T.MeshBasicMaterial({color:i%3?0x28dcff:0xffffff,toneMapped:false,transparent:true,opacity:.8}));
+ m.userData={y:((i*41)%100)/100*5.4-2.2,z:-1+((i*23)%30)/12,sp:2.2+((i*13)%10)*0.35,ph:i*2.3};
+ scene.add(m);streaks.push(m);}
+// broken cable ends for cut beat
+const cutL=tube([[-2.4,-0.6,0.6],[-1.2,-0.25,0.9],[-0.35,-0.55,1.0]],0.15,0x1c2b3a,0x06283d);
+const cutR=tube([[0.55,-1.15,1.0],[1.4,-0.85,0.9],[2.5,-1.3,0.5]],0.15,0x1c2b3a,0x06283d);
+const spark=new T.Mesh(new T.SphereGeometry(0.09,14,10),
+ new T.MeshBasicMaterial({color:0xffd23d,toneMapped:false,transparent:true}));
+spark.position.set(0.1,-0.85,1.05);scene.add(spark);
+
+// hook phone: fires a pulse through the earth into the sea (0-3s, loop)
+const phone=new T.Group();
+const phoneBody=new T.Mesh(new T.BoxGeometry(0.95,1.95,0.14),
+ new T.MeshPhysicalMaterial({color:0x222a36,metalness:.8,roughness:.3,clearcoat:.5}));
+phone.add(phoneBody);
+const phoneScr=new T.Mesh(new T.PlaneGeometry(0.82,1.78),
+ new T.MeshBasicMaterial({color:0x0d4d8f,toneMapped:false}));
+phoneScr.position.z=0.08;phone.add(phoneScr);
+const sendDot=new T.Mesh(new T.SphereGeometry(0.13,16,12),
+ new T.MeshBasicMaterial({color:0x2ee6a8,toneMapped:false}));
+sendDot.position.set(0.22,-0.55,0.12);phone.add(sendDot);
+phone.position.set(-1.35,2.5,1.2);phone.scale.setScalar(0.78);phone.rotation.z=0.18;scene.add(phone);
+const hookPulse=new T.Mesh(new T.SphereGeometry(0.17,18,14),
+ new T.MeshBasicMaterial({color:0xffe03d,toneMapped:false,transparent:true}));
+scene.add(hookPulse);
+const hookTrail=new T.Mesh(new T.CylinderGeometry(0.05,0.12,1,10,1,true),
+ new T.MeshBasicMaterial({color:0x28dcff,toneMapped:false,transparent:true,opacity:.55,side:T.DoubleSide}));
+scene.add(hookTrail);
+const hookCurve=new T.CatmullRomCurve3([
+ new T.Vector3(-1.3,1.6,1.3),new T.Vector3(-0.4,1.15,1.5),
+ new T.Vector3(0.45,0.55,1.35),new T.Vector3(0.75,-0.7,1.45),
+ new T.Vector3(0.1,-2.1,1.35),new T.Vector3(-0.25,-3.5,0.9)]);
+// overlay helpers (same style as BaridiMob v4)
+function rr(g,x,y,w,h,r){g.beginPath();g.roundRect(x,y,w,h,r);}
+const SAFE_CX=520;
+function fitSize(ctx,text,size,weight,maxW){ctx.font=`${weight} ${size}px ${F}`;
+ const w=ctx.measureText(text).width;return w>maxW?Math.floor(size*maxW/w):size;}
+function drawTitle(ctx,text,y,size,col,alpha){if(alpha<=0)return;ctx.save();ctx.globalAlpha=alpha;
+ ctx.translate(540,y);const s=fitSize(ctx,text,size,800,760);
+ ctx.font=`800 ${s}px ${F}`;ctx.textAlign='center';ctx.textBaseline='middle';ctx.direction='rtl';
+ ctx.lineJoin='round';ctx.lineWidth=Math.max(6,s*0.11);ctx.strokeStyle='rgba(3,10,20,.92)';
+ ctx.strokeText(text,0,0);ctx.shadowBlur=26;ctx.shadowColor=col;
+ ctx.fillStyle='#ffffff';ctx.fillText(text,0,0);ctx.restore();}
+function drawCaption(ctx,cap,progress,col,alpha,slideY){if(alpha<=0)return;
+ const words=cap.split(' '),gap=13,padX=22,padY=15,maxW=600-padX*2;
+ let size=50,widths,lines;
+ for(;;){ctx.font=`800 ${size}px ${F}`;widths=words.map(s=>ctx.measureText(s).width);
+  lines=[[]];let lw=0;
+  words.forEach((s,i)=>{const need=widths[i]+(lines[lines.length-1].length?gap:0);
+   if(lw+need>maxW&&lines[lines.length-1].length){lines.push([]);lw=0;}
+   lines[lines.length-1].push(i);lw+=widths[i]+gap;});
+  if(lines.length<=2||size<=40)break;size-=4;}
+ const lineH=Math.round(size*1.44),boxH=lines.length*lineH+padY*2;
+ const boxW=Math.min(600,Math.max(...lines.map(l=>l.reduce((a,i)=>a+widths[i]+gap,0)-gap))+padX*2);
+ const x0=SAFE_CX-boxW/2,y0=1742-boxH/2+slideY;
+ ctx.save();ctx.globalAlpha=alpha;rr(ctx,x0,y0,boxW,boxH,32);
+ ctx.fillStyle='rgba(4,14,28,.90)';ctx.fill();ctx.strokeStyle=col;ctx.lineWidth=3;ctx.stroke();
+ const active=Math.min(words.length-1,Math.floor(progress*words.length));
+ ctx.textBaseline='middle';ctx.direction='rtl';
+ lines.forEach((line,li)=>{const total=line.reduce((a,i)=>a+widths[i]+gap,0)-gap;
+  let x=SAFE_CX+total/2;const y=y0+padY+lineH*(li+.5);
+  line.forEach(i=>{x-=widths[i];ctx.font=`800 ${size}px ${F}`;ctx.textAlign='left';
+   ctx.lineJoin='round';ctx.lineWidth=7;ctx.strokeStyle='rgba(3,10,20,.9)';
+   ctx.strokeText(words[i],x,y);ctx.shadowBlur=i===active?18:0;ctx.shadowColor=col;
+   ctx.fillStyle=i===active?col:(i<active?'#ffffff':'rgba(255,255,255,.5)');
+   ctx.fillText(words[i],x,y);x-=gap;});});
+ ctx.restore();}
+function drawStamp(ctx,alpha){if(alpha<=0)return;ctx.save();ctx.globalAlpha=alpha;
+ const a='الأستاذ يحياوي',b='prof.yahiaoui.dz';
+ ctx.font=`700 36px ${F}`;const wa=ctx.measureText(a).width;
+ ctx.font=`700 36px ${FL}`;const wb=ctx.measureText(b).width;
+ const total=wa+34+wb,x0=SAFE_CX-total/2,y=258;
+ rr(ctx,x0-26,y-36,total+52,72,36);ctx.fillStyle='rgba(4,14,28,.8)';ctx.fill();
+ ctx.strokeStyle='rgba(255,224,61,.75)';ctx.lineWidth=2.5;ctx.stroke();
+ ctx.textBaseline='middle';ctx.font=`700 36px ${F}`;ctx.textAlign='left';ctx.direction='rtl';
+ ctx.fillStyle='#ffe03d';ctx.fillText(a,x0+wb+34,y);
+ ctx.font=`700 36px ${FL}`;ctx.direction='ltr';ctx.fillText(b,x0,y);ctx.restore();}
+const CAM=[[0,0,0.3,12.6,0.3],[3,0,0.3,12.6,0.3],[4.2,0.5,-0.5,10.6,-0.5],[9,0.5,-0.5,10.6,-0.5],
+ [10.2,0,0.35,11.4,0.35],[16,0,0.35,11.4,0.35],[17.2,0,0.35,12.2,0.35],[23,0,0.35,12.2,0.35],
+ [24.2,0,0.1,11.2,0.0],[30,0,0.1,11.2,0.0],[31,0,-0.3,11.6,-0.4],[34,0,-0.3,11.6,-0.4],
+ [35.2,0,0.3,12.6,0.3],[37,0,0.3,12.6,0.3]];
+function camAt(t){for(let i=0;i<CAM.length-1;i++){const[t0,...a]=CAM[i],[t1,...b]=CAM[i+1];
+ if(t<=t1||i===CAM.length-2){const p=smooth(seg(t,t0,Math.max(.001,t1-t0)));
+  return a.map((v,k)=>lerp(v,b[k],p));}}}
+st.start((t)=>{
+ const{W,H,ctx}=st;const{i,s,lt}=segAt(t);
+ const loopBack=smooth(seg(t,34.3,1.6));
+ const vis=(a,b)=>smooth(seg(t,a,0.45))*(1-smooth(seg(t,b-0.45,0.45)));
+ const earthV=Math.max(vis(-1,9.4),loopBack);
+ const cableV=Math.max(vis(2.4,9.4),vis(22.4,30.4),loopBack);
+ const crossV=vis(8.6,16.4),mapV=vis(15.6,23.4),speedV=vis(22.6,30.4),cutV=vis(29.6,34.4);
+ earth.visible=atmo.visible=earthV>0.01;
+ earth.rotation.y=-0.55+Math.sin(t*2*Math.PI/DUR)*0.22;
+ earth.position.y=0.05+Math.sin(t*2*Math.PI*2/DUR)*0.07;
+ atmo.position.y=earth.position.y;
+ earth.scale.setScalar(0.62+0.08*earthV);atmo.scale.setScalar(0.62+0.08*earthV);
+ mainCable.mesh.visible=cable2.mesh.visible=cableV>0.01;
+ cross.visible=crossV>0.01;cross.scale.setScalar(0.75+0.25*outExpo(seg(t,9,0.8)));
+ cross.rotation.z=Math.sin(t*0.5)*0.04;
+ fibres.forEach((f,k)=>{f.material.color.setHex((Math.floor(t*3)+k)%3?0x28dcff:0xffe03d);});
+ map.visible=mapV>0.01;map.material.opacity=mapV;
+ routes.forEach(r=>r.mesh.visible=mapV>0.01);
+ cutL.mesh.visible=cutR.mesh.visible=spark.visible=cutV>0.01;
+ spark.material.opacity=cutV*(0.55+0.45*Math.sin(t*22));
+ spark.scale.setScalar(1+0.5*Math.abs(Math.sin(t*11)));
+ const slow=t>=30&&t<34?0.35:1;
+ pulses.forEach((p,k)=>{const curve=k<9?mainCable.curve:cable2.curve;
+  const u=(t*0.16*slow+k/pulses.length)%1;
+  p.position.copy(curve.getPoint(u));
+  p.material.opacity=cableV*Math.sin(u*Math.PI);
+  p.visible=cableV>0.01;});
+ streaks.forEach(m=>{const u=((t*m.userData.sp*slow+m.userData.ph)%9)/9;
+  m.position.set(lerp(-4.2,4.2,u),m.userData.y,m.userData.z);
+  m.material.opacity=speedV*0.85*Math.sin(u*Math.PI);m.visible=speedV>0.01;});
+ bubbles.forEach(b=>{const u=((t*b.userData.sp+b.userData.ph)%7)/7;
+  b.position.set(b.userData.x+Math.sin(t+b.userData.ph)*0.08,lerp(-3.6,3.8,u),b.userData.z);
+  b.material.opacity=0.32*(1-Math.abs(u-0.5));});
+
+ const hookV=Math.max(1-smooth(seg(t,2.8,0.5)),loopBack);
+ phone.visible=hookPulse.visible=hookTrail.visible=hookV>0.01;
+ phone.position.y=2.5+Math.sin(t*7)*0.035;
+ phone.rotation.z=0.18+Math.sin(t*5)*0.03;
+ const hu=t<3.3?clamp(t/2.5):clamp((t-34.6)/2.2);
+ const hp=hookCurve.getPoint(hu),hp0=hookCurve.getPoint(Math.max(0,hu-0.16));
+ hookPulse.position.copy(hp);
+ hookPulse.scale.setScalar(1+0.7*Math.sin(hu*Math.PI));
+ hookPulse.material.opacity=hookV;
+ hookTrail.position.copy(hp).add(hp0).multiplyScalar(0.5);
+ hookTrail.scale.y=Math.max(0.05,hp.distanceTo(hp0));
+ hookTrail.quaternion.setFromUnitVectors(new T.Vector3(0,1,0),
+   hp.clone().sub(hp0).normalize());
+ hookTrail.material.opacity=0.55*hookV;
+ sendDot.scale.setScalar(1+0.45*Math.abs(Math.sin(t*6)));
+ const[cx,cy,cz,ly]=camAt(t);camera.position.set(cx,cy,cz);camera.lookAt(0,ly,0);
+ if(renderer.domElement.width!==W||renderer.domElement.height!==H)renderer.setSize(W,H,false);
+ renderer.render(scene,camera);ctx.drawImage(renderer.domElement,0,0,W,H);
+ const vg=ctx.createRadialGradient(W*.5,H*.44,H*.16,W*.5,H*.5,Math.hypot(W,H)*.56);
+ vg.addColorStop(0,'rgba(0,0,0,0)');vg.addColorStop(1,'rgba(0,0,0,.38)');
+ ctx.fillStyle=vg;ctx.fillRect(0,0,W,H);
+ if(t>=3&&t<34.6)drawStamp(ctx,seg(t,3,IN)*(1-seg(t,34.2,OUT)));
+ if(t<3)drawTitle(ctx,'رسالتك تعبر البحر في ثانية؟',330,92,'#ffe03d',1-seg(t,3-OUT,OUT));
+ else if(t>=34)drawTitle(ctx,'رسالتك تعبر البحر في ثانية؟',330,92,'#ffe03d',seg(t,35.9,IN));
+ const aIn=i===0?1:seg(lt,0,IN),aOut=1-seg(lt,(s.b-s.a)-OUT,OUT);
+ drawCaption(ctx,s.cap,clamp(lt/((s.b-s.a)-0.3)),s.col,Math.min(aIn,aOut),(1-outExpo(aIn))*26);
+ if(t>36.5)drawCaption(ctx,SEGS[0].cap,0,SEGS[0].col,seg(t,36.5,IN),0);
+});
+</script></body></html>
