@@ -27,7 +27,7 @@ jobs:
       - name: Render
         run: |
           cd engine
-          node core/render/render-video.mjs ../scenes/${{ inputs.scene }}/index.html --aspect 9:16 --duration ${{ inputs.duration }} --out ../out.mp4
+          node core/render/render-video.mjs $GITHUB_WORKSPACE/scenes/${{ inputs.scene }}/index.html --aspect 9:16 --duration ${{ inputs.duration }} --out ../out.mp4
       - uses: actions/upload-artifact@v4
         with:
           name: video
