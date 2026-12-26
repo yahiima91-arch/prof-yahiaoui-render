@@ -1,0 +1,34 @@
+name: render-video
+on:
+  workflow_dispatch:
+    inputs:
+      scene:
+        description: "Scene folder name"
+        required: true
+        default: "baridimob2-v4-scene"
+      duration:
+        description: "Duration seconds"
+        required: true
+        default: "37"
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-noto-core
+          git clone --depth 1 https://github.com/doorlessai/explainer-video.git engine
+          cd engine && npm install --silent
+          npx -y playwright@latest install --with-deps chromium-headless-shell || npx -y playwright@latest install chromium
+      - name: Render
+        run: |
+          cd engine
+          node core/render/render-video.mjs ../scenes/${{ inputs.scene }}/index.html --aspect 9:16 --duration ${{ inputs.duration }} --out ../out.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video
+          path: out.mp4
